@@ -354,9 +354,21 @@ function renderHistory() {
       lastGroup = label;
     }
     const firstImage = session.messages?.flatMap((m) => m.images || []).find((img) => img && img.path);
+    const placeholder = el('span', { class: 'history-thumb placeholder', html: icon('image', 14) });
     const thumb = firstImage
-      ? el('img', { class: 'history-thumb', src: api.toImageUrl(firstImage.path), alt: '' })
-      : el('span', { class: 'history-thumb placeholder', html: icon('image', 14) });
+      ? (() => {
+          const img = el('img', {
+            class: 'history-thumb',
+            src: api.toImageUrl(firstImage.path),
+            alt: '',
+          });
+          // 文件被删除或读取失败时，回退为占位图，避免显示破图
+          img.addEventListener('error', () => {
+            if (img.parentNode) img.replaceWith(placeholder);
+          });
+          return img;
+        })()
+      : placeholder;
 
     const item = el(
       'div',

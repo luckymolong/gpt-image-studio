@@ -13,7 +13,9 @@ function toImageUrl(filePath) {
     .split('/')
     .map((part) => encodeURIComponent(part))
     .join('/');
-  return `appfile:///${encoded}`;
+  // 使用固定主机名 img：appfile://img/<path>
+  // 注意不能写成 appfile:///<path>，否则盘符（如 E:）会被解析成主机名
+  return `appfile://img/${encoded}`;
 }
 
 contextBridge.exposeInMainWorld('studio', {

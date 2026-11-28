@@ -5,7 +5,6 @@ const path = require('node:path');
 const fs = require('node:fs/promises');
 const fss = require('node:fs');
 const os = require('node:os');
-const { pathToFileURL } = require('node:url');
 const { ImageAPI, ApiError } = require('./api');
 
 const APP_NAME = 'GPT Image Studio';
@@ -250,14 +249,38 @@ async function createWindow() {
  * 自定义图片协议：appfile:///C:/path/to.png
  * ------------------------------------------------------------------ */
 
+const IMAGE_MIME = {
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
+  '.gif': 'image/gif',
+  '.svg': 'image/svg+xml',
+  '.bmp': 'image/bmp',
+  '.ico': 'image/x-icon',
+};
+
 function registerImageProtocol() {
   protocol.handle('appfile', async (request) => {
     try {
       const url = new URL(request.url);
+      // URL 形如 appfile://img/E%3A/<路径>，host 固定为 img，盘符在 pathname 中
       let filePath = decodeURIComponent(url.pathname);
       if (/^\/[A-Za-z]:/.test(filePath)) filePath = filePath.slice(1);
       if (!filePath) return new Response('not found', { status: 404 });
-      return await net.fetch(pathToFileURL(filePath).toString());
+
+      // 注意：Chromium 的 net.fetch 不支持 file: 协议，必须直接读取文件再构造 Response
+      const buffer = await fs.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime = IMAGE_MIME[ext] || 'application/octet-stream';
+      return new Response(buffer, {
+        status: 200,
+        headers: {
+          'Content-Type': mime,
+          'Content-Length': String(buffer.length),
+          'Cache-Control': 'no-cache',
+        },
+      });
     } catch (err) {
       return new Response(String(err && err.message), { status: 500 });
     }

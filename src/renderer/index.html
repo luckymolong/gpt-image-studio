@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data: appfile:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'none'"
+    />
+    <title>GPT Image Studio</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="app">
+      <aside class="sidebar" id="sidebar">
+        <div class="sidebar-head">
+          <div class="brand">
+            <span class="brand-mark" id="brandMark"></span>
+            <span class="brand-name">GPT Image Studio</span>
+          </div>
+          <button class="new-chat" id="newChatBtn">
+            <span class="new-chat-icon"></span>
+            <span>新对话</span>
+          </button>
+        </div>
+        <nav class="history" id="historyList"></nav>
+        <div class="sidebar-foot">
+          <button class="side-item" id="settingsBtn"><span class="side-icon" data-icon="settings"></span><span>设置</span></button>
+          <button class="side-item" id="openFolderBtn"><span class="side-icon" data-icon="folder"></span><span>打开图片目录</span></button>
+          <div class="api-state" id="apiState">
+            <span class="dot"></span>
+            <span class="api-text">未配置 API Key</span>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <button class="icon-btn" id="sidebarToggle" title="收起边栏"></button>
+          <button class="model-btn" id="modelBtn">
+            <span class="model-dot"></span>
+            <span id="modelLabel">GPT Image</span>
+            <span class="chevron"></span>
+          </button>
+          <div class="topbar-right">
+            <button class="ghost-btn" id="advancedBtn" title="高级参数">参数</button>
+            <button class="icon-btn" id="themeBtn" title="切换主题"></button>
+          </div>
+        </header>
+
+        <section class="thread" id="thread"></section>
+
+        <div class="composer-wrap">
+          <form class="composer" id="composer" autocomplete="off">
+            <div class="attachments" id="attachments"></div>
+            <textarea
+              id="prompt"
+              rows="1"
+              spellcheck="false"
+              placeholder="描述你想生成的图片，例如：一只戴着墨镜、躺在沙滩椅上晒太阳的霸王龙，写实摄影"
+            ></textarea>
+            <div class="composer-row">
+              <div class="chips" id="chips"></div>
+              <button type="submit" class="send" id="sendBtn" title="生成 (Enter)"></button>
+            </div>
+          </form>
+          <div class="disclaimer">GPT Image 可能会出错，请核查重要的图像细节。</div>
+        </div>
+      </main>
+    </div>
+
+    <div class="toast-root" id="toastRoot"></div>
+    <div id="popoverRoot"></div>
+    <div id="modalRoot"></div>
+    <div id="lightboxRoot"></div>
+
+    <script src="app.js"></script>
+  </body>
+</html>

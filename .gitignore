@@ -1,0 +1,24 @@
+# ---- 依赖与构建产物 ----
+node_modules/
+dist/
+
+# ---- 本地运行产生的调试输出 ----
+el*.err.txt
+el*.out.txt
+pkg*.err.txt
+pkg*.out.txt
+*.log
+
+# ---- 本地配置与历史（可能包含 API Key 等个人信息，绝不入库）----
+config.json
+history.json
+*.local.json
+.env
+.env.*
+
+# ---- 系统与编辑器 ----
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

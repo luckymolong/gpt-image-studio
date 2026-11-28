@@ -1,0 +1,21 @@
+{
+  "name": "gpt-image-studio",
+  "productName": "GPT Image Studio",
+  "version": "1.0.0",
+  "description": "基于 OpenAI GPT Image 系列模型的 Windows 桌面绘图工具",
+  "main": "src/main.js",
+  "author": "GPT Image Studio",
+  "license": "MIT",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "test:api": "node tests/api.test.js",
+    "mock": "node tests/mock-server.js",
+    "package": "node scripts/package.js"
+  },
+  "devDependencies": {
+    "@electron/packager": "^18.4.0",
+    "chrome-remote-interface": "^0.34.0",
+    "electron": "^45.5.0"
+  }
+}

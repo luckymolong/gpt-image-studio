@@ -316,7 +316,7 @@ function buildStaticUi() {
   }
 
   const drawBtn = $('#drawBtn');
-  if (drawBtn) drawBtn.addEventListener('click', openSketchPad);
+  if (drawBtn) drawBtn.addEventListener('click', () => openSketchPad());
 }
 
 function onGlobalKeyDown(event) {
@@ -619,6 +619,14 @@ function renderImageCard(image, message) {
     toast(res.ok ? '图片已复制到剪贴板' : res.error || '复制失败', res.ok ? 'ok' : 'err');
   });
   action('expand', '查看大图', () => openLightbox(image));
+  action('pen', '画板改图：在图上标注要改的地方', async () => {
+    const res = await api.readImageAsDataUrl(image.path);
+    if (!res || !res.ok) {
+      toast('图片读取失败，无法打开画板', 'err');
+      return;
+    }
+    await openSketchPad(image.path);
+  });
   action('edit', '用作参考图继续编辑', () => {
     addAttachment(image.path);
     toast('已加入参考图，可继续编辑');
@@ -1000,6 +1008,19 @@ function extractClipboardImages(clipboardData) {
 
 /** 通过 navigator.clipboard 读取图片（粘贴按钮用） */
 async function readClipboardImagesWithApi() {
+  // 优先用主进程的 electron.clipboard（截图/网页图片都能拿到）
+  try {
+    if (api.readClipboardImage) {
+      const res = await api.readClipboardImage();
+      if (res && res.ok && res.dataUrl) {
+        return [dataUrlToBlob(res.dataUrl)];
+      }
+      if (res && res.empty) return [];
+    }
+  } catch {
+    /* 继续尝试 navigator 方案 */
+  }
+  // 退回浏览器剪贴板 API
   try {
     if (!navigator.clipboard || !navigator.clipboard.read) return [];
     const items = await navigator.clipboard.read();
@@ -1833,6 +1854,7 @@ async function openSketchPad(baseImagePath = null) {
   ctx.lineCap = 'round';
   ctx.lineJoin = 'round';
 
+  const padToken = Symbol('sketchPad');
   sketchState = {
     canvas,
     ctx,
@@ -1846,6 +1868,8 @@ async function openSketchPad(baseImagePath = null) {
     undoStack: [],
     baseImage: null,
     baseImagePath,
+    isEditMode,
+    padToken,
   };
 
   // 渲染底图：有底图画原图，否则画白底
@@ -1874,7 +1898,17 @@ async function openSketchPad(baseImagePath = null) {
       toast('原图加载失败，已改为空白画布', 'err');
       renderBase();
     };
-    baseImage.src = api.toImageUrl(baseImagePath);
+    // 必须用 dataURL 载入：自定义协议属于跨源，画进 canvas 会让 toDataURL 抛 SecurityError
+    (async () => {
+      try {
+        const res = await api.readImageAsDataUrl(baseImagePath);
+        if (res && res.ok && res.dataUrl) baseImage.src = res.dataUrl;
+        else throw new Error((res && res.error) || '读取失败');
+      } catch (err) {
+        toast('原图读取失败，已改为空白画布', 'err');
+        renderBase();
+      }
+    })();
   } else {
     sketchState.baseImage = null;
   }
@@ -1935,6 +1969,7 @@ async function openSketchPad(baseImagePath = null) {
   };
 
   const onDown = (event) => {
+    if (!sketchState || sketchState.padToken !== padToken) return;
     event.preventDefault();
     const pos = canvasPos(event);
     sketchState.drawing = true;
@@ -1953,7 +1988,7 @@ async function openSketchPad(baseImagePath = null) {
   };
 
   const onMove = (event) => {
-    if (!sketchState.drawing) return;
+    if (!sketchState || sketchState.padToken !== padToken || !sketchState.drawing) return;
     event.preventDefault();
     const pos = canvasPos(event);
     const from = sketchState.last;
@@ -1970,6 +2005,7 @@ async function openSketchPad(baseImagePath = null) {
   };
 
   const onUp = () => {
+    if (!sketchState || sketchState.padToken !== padToken) return;
     sketchState.drawing = false;
     sketchState.snapshot = null;
   };
@@ -1980,6 +2016,16 @@ async function openSketchPad(baseImagePath = null) {
   canvas.addEventListener('touchstart', onDown, { passive: false });
   canvas.addEventListener('touchmove', onMove, { passive: false });
   canvas.addEventListener('touchend', onUp);
+
+  // 记录监听器，关闭画板时必须移除，否则会残留在 window 上造成空指针
+  sketchState.detach = () => {
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+    canvas.removeEventListener('mousedown', onDown);
+    canvas.removeEventListener('touchstart', onDown);
+    canvas.removeEventListener('touchmove', onMove);
+    canvas.removeEventListener('touchend', onUp);
+  };
 }
 
 function undoSketch() {
@@ -2011,6 +2057,9 @@ function clearSketch() {
 }
 
 function closeSketchPad() {
+  if (sketchState && typeof sketchState.detach === 'function') {
+    try { sketchState.detach(); } catch { /* 忽略 */ }
+  }
   $('#modalRoot').innerHTML = '';
   sketchState = null;
 }
@@ -2028,19 +2077,22 @@ function dataUrlToBlob(dataUrl) {
 
 async function finishSketch() {
   if (!sketchState) return;
+  const isEdit = Boolean(sketchState.isEditMode);
   const dataUrl = sketchState.canvas.toDataURL('image/png');
   const body = $('#prompt');
   closeSketchPad();
   try {
     const blob = dataUrlToBlob(dataUrl);
-    await addAttachmentFromBlob(blob, 'sketch');
+    await addAttachmentFromBlob(blob, isEdit ? 'sketch-edit' : 'sketch');
   } catch (err) {
     toast(`画板导出失败：${err.message || err}`, 'err');
     return;
   }
   if (body && !body.value.trim()) {
-    // 留空提示词，只给一个引导性占位，不强行替用户写提示词
-    body.placeholder = '草图已作为参考图添加，写下你想要的效果，例如：根据草图生成一张黄昏海边灯塔的照片';
+    // 只填占位提示，不替用户决定内容
+    body.placeholder = isEdit
+      ? '标注图已作为参考图添加，说明要改什么，例如：把标注框里的杯子换成红色'
+      : '草图已作为参考图添加，写下你想要的效果，例如：根据草图生成一张黄昏海边灯塔的照片';
     autoGrow();
     updateSendState();
   }
@@ -2103,6 +2155,10 @@ function openLightbox(image) {
   btn('copy', '复制', async () => {
     const res = await api.copyImage(image.path);
     toast(res.ok ? '已复制到剪贴板' : '复制失败', res.ok ? 'ok' : 'err');
+  });
+  btn('pen', '画板改图', async () => {
+    closeLightbox();
+    await openSketchPad(image.path);
   });
   btn('edit', '用作参考图', () => {
     addAttachment(image.path);

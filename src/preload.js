@@ -43,6 +43,8 @@ contextBridge.exposeInMainWorld('studio', {
   chooseDir: () => invoke('dir:choose'),
   pickImages: () => invoke('dialog:pickImages'),
   saveClipboardImage: (payload) => invoke('file:saveDataUrl', payload),
+  readClipboardImage: () => invoke('clipboard:readImage'),
+  readImageAsDataUrl: (filePath) => invoke('file:readAsDataUrl', filePath),
 
   openPath: (target) => invoke('shell:openPath', target),
   openExternal: (url) => invoke('shell:openExternal', url),

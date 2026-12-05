@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeImage, protocol, net, Menu, session } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, ClipboardItem, nativeImage, protocol, net, Menu, session } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 const fss = require('node:fs');
@@ -387,6 +387,7 @@ function registerIpc() {
         params: payload.params,
       };
     } catch (err) {
+      console.error('[image:create] failed:', err && err.message, '| status:', err && err.status, '| body:', String(err && err.body || '').slice(0, 300));
       return { ok: false, error: humanizeError(err), ms: Date.now() - startedAt };
     } finally {
       activeRequests.delete(id);
@@ -448,12 +449,14 @@ function registerIpc() {
 
   ipcMain.handle('file:copyImage', async (_event, filePath) => {
     try {
-      const img = nativeImage.createFromPath(filePath);
-      if (img.isEmpty()) throw new Error('图像无法读取');
-      clipboard.writeImage(img);
+      const buffer = await fs.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime = IMAGE_MIME[ext] || 'image/png';
+      // Electron 45 起 clipboard 使用 Promise + ClipboardItem（W3C 风格）
+      await clipboard.write([new ClipboardItem({ [mime]: new Blob([buffer], { type: mime }) })]);
       return { ok: true };
     } catch (err) {
-      return { ok: false, error: err.message };
+      return { ok: false, error: err.message || String(err) };
     }
   });
 
@@ -516,6 +519,43 @@ function registerIpc() {
       const filePath = path.join(dir, `${safeName}_${Date.now()}.${ext}`);
       await fs.writeFile(filePath, buffer);
       return { ok: true, path: filePath, width: 0, height: 0 };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  // 读取剪贴板中的图片（主进程 electron.clipboard 最可靠），返回 dataURL
+  ipcMain.handle('clipboard:readImage', async () => {
+    try {
+      const items = await clipboard.read();
+      for (const item of items || []) {
+        const type = (item.types || []).find((t) => /^image\//i.test(t));
+        if (!type) continue;
+        const blob = await item.getType(type);
+        if (!blob) continue;
+        const arrayBuffer = await blob.arrayBuffer();
+        const buffer = Buffer.from(arrayBuffer);
+        if (!buffer.length) continue;
+        return {
+          ok: true,
+          dataUrl: `data:${type};base64,${buffer.toString('base64')}`,
+          bytes: buffer.length,
+        };
+      }
+      return { ok: false, empty: true };
+    } catch (err) {
+      return { ok: false, error: err.message || String(err) };
+    }
+  });
+
+  // 把本地图片读成 dataURL，供画板做底图（避免自定义协议导致 canvas 跨源污染）
+  ipcMain.handle('file:readAsDataUrl', async (_event, filePath) => {
+    try {
+      if (!filePath || typeof filePath !== 'string') return { ok: false, error: '路径为空' };
+      const buffer = await fs.readFile(filePath);
+      const ext = path.extname(filePath).toLowerCase();
+      const mime = IMAGE_MIME[ext] || 'image/png';
+      return { ok: true, dataUrl: `data:${mime};base64,${buffer.toString('base64')}`, bytes: buffer.length };
     } catch (err) {
       return { ok: false, error: err.message || String(err) };
     }

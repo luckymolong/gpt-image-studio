@@ -1,7 +1,7 @@
 {
   "name": "gpt-image-studio",
   "productName": "GPT Image Studio",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "基于 OpenAI GPT Image 系列模型的 Windows 桌面绘图工具",
   "main": "src/main.js",
   "author": "GPT Image Studio",

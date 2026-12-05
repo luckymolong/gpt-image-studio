@@ -389,6 +389,13 @@ class ImageAPI {
     const format = (params.outputFormat || 'png').toLowerCase();
     put('output_format', format === 'png' ? undefined : format);
     if (['jpeg', 'webp'].includes(format) && params.compression) put('output_compression', Number(params.compression));
+    if (format === 'gif') {
+      // 2.6 系列：GIF 输出，帧数 2-16，帧时长单位为毫秒（默认 9 帧 / 200ms）
+      const frames = Math.max(2, Math.min(16, Number(params.frameCount) || 9));
+      const frameMs = Math.max(20, Math.min(655350, Number(params.frameDuration) || 200));
+      put('frame_count', frames);
+      put('frame_duration_ms', frameMs);
+    }
     if (params.complexity && params.complexity !== 'auto') put('complexity', params.complexity);
     if (params.inputFidelity && params.inputFidelity !== 'auto') put('input_fidelity', params.inputFidelity);
     if (params.safetyIdentifier) put('safety_identifier', String(params.safetyIdentifier).slice(0, 128));

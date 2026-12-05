@@ -130,6 +130,41 @@ async function test(name, fn) {
     assert.ok(out.dropped.includes('complexity'), `dropped 应包含 complexity，实际 ${JSON.stringify(out.dropped)}`);
   });
 
+  await test('GIF 输出：携带 frame_count 与 frame_duration_ms', async () => {
+    clearLog();
+    const api = makeApi();
+    const out = await api.createImage({
+      prompt: 'little monkey waving',
+      params: {
+        model: 'gpt-image-2.6-sunburst',
+        size: '512x512',
+        n: 1,
+        outputFormat: 'gif',
+        frameCount: 9,
+        frameDuration: 200,
+      },
+    });
+    assert.strictEqual(out.images.length, 1);
+    const buf = Buffer.from(out.images[0].b64_json, 'base64');
+    assert.strictEqual(buf.slice(0, 4).toString('ascii'), 'GIF8', '返回的数据不是 GIF');
+    const log = getLog()[0].body;
+    assert.strictEqual(log.output_format, 'gif');
+    assert.strictEqual(log.frame_count, 9);
+    assert.strictEqual(log.frame_duration_ms, 200);
+  });
+
+  await test('GIF 帧数越界时自动收敛到 2-16', async () => {
+    clearLog();
+    const api = makeApi();
+    await api.createImage({
+      prompt: 'clip',
+      params: { model: 'gpt-image-2.6-sunburst', n: 1, outputFormat: 'gif', frameCount: 99, frameDuration: 5 },
+    });
+    const log = getLog()[0].body;
+    assert.strictEqual(log.frame_count, 16);
+    assert.ok(log.frame_duration_ms >= 20);
+  });
+
   await test('错误处理：401 返回可读错误', async () => {
     const api = makeApi({ apiKey: 'invalid-local-key' });
     await assert.rejects(

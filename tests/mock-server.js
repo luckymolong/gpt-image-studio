@@ -8,6 +8,7 @@
 
 const http = require('node:http');
 const zlib = require('node:zlib');
+const path = require('node:path');
 
 /* ------------------------------ PNG 生成 ------------------------------ */
 
@@ -167,9 +168,29 @@ function handleModels(req, res, token) {
   });
 }
 
+function readFixtureGif() {
+  try {
+    return require('node:fs').readFileSync(path.join(__dirname, 'fixtures', 'demo.gif'));
+  } catch {
+    return null;
+  }
+}
+
 function buildImagePayload({ n, size, format, seed }) {
   const [width, height] = parseSize(size);
   const images = [];
+
+  // GIF 输出：返回真实的 9 帧动图，用于验证动图链路
+  if (String(format).toLowerCase() === 'gif') {
+    const gif = readFixtureGif();
+    if (gif) {
+      for (let i = 0; i < n; i += 1) {
+        images.push({ b64_json: gif.toString('base64'), revised_prompt: '' });
+      }
+      return { created: Math.floor(Date.now() / 1000), data: images, output_format: 'gif' };
+    }
+  }
+
   for (let i = 0; i < n; i += 1) {
     const png = makeArtPng(width, height, seed + i);
     images.push({ b64_json: png.toString('base64'), revised_prompt: '' });

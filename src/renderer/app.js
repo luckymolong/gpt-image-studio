@@ -38,6 +38,11 @@ const ICONS = {
   key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l2 2M14 9l2 2"/>',
   wand: '<path d="M15 4V2M15 10V8M12 7H10M20 7h-2M4 20l10-10"/><path d="M18 18l3 3"/>',
   info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  pen: '<path d="M12 19l7-7a2.1 2.1 0 0 0-3-3l-7 7-1 4z"/><path d="M15 6l3 3"/>',
+  canvas: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M8 15c1.5-3 3-3 4.5 0s3 3 4.5 0"/>',
+  board: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M7 16c2-5 4-5 6 0"/><circle cx="12" cy="8" r="1.6"/>',
+  clipboard: '<rect x="8" y="2" width="8" height="4" rx="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/>',
+  eraser: '<path d="M16 3l5 5L11 18H6l-3-3L16 3z"/><path d="M8 21h14"/>',
 };
 
 function icon(name, size = 16) {
@@ -105,6 +110,7 @@ const FORMAT_OPTIONS = [
   { value: 'png', label: 'PNG', sub: '无损 · 支持透明' },
   { value: 'jpeg', label: 'JPEG', sub: '体积小 · 不支持透明' },
   { value: 'webp', label: 'WebP', sub: '体积小 · 支持透明' },
+  { value: 'gif', label: 'GIF', sub: '动图 · 需 GPT Image 2.6' },
 ];
 
 const COMPLEXITY_OPTIONS = [
@@ -290,6 +296,27 @@ function buildStaticUi() {
       sendPrompt();
     }
   });
+
+  // Ctrl/Cmd + V 粘贴剪贴板中的图片作为参考图，对齐 GPT 官方的粘贴体验
+  document.addEventListener('paste', (event) => {
+    const files = extractClipboardImages(event.clipboardData);
+    if (files.length) {
+      event.preventDefault();
+      files.forEach((file) => addAttachmentFromBlob(file));
+      toast(`已粘贴 ${files.length} 张图片`);
+    }
+  });
+  const pasteBtn = $('#pasteBtn');
+  if (pasteBtn) {
+    pasteBtn.addEventListener('click', async () => {
+      const files = await readClipboardImagesWithApi();
+      if (files.length) files.forEach((file) => addAttachmentFromBlob(file));
+      else toast('剪贴板中没有图片，或浏览器不允许读取', 'err');
+    });
+  }
+
+  const drawBtn = $('#drawBtn');
+  if (drawBtn) drawBtn.addEventListener('click', openSketchPad);
 }
 
 function onGlobalKeyDown(event) {
@@ -736,7 +763,7 @@ function deleteMessage(message) {
 
 function collectParams() {
   const cfg = state.config;
-  return {
+  const params = {
     model: cfg.model,
     size: cfg.size,
     quality: cfg.quality,
@@ -750,6 +777,11 @@ function collectParams() {
     stream: cfg.stream !== false,
     partialImages: 2,
   };
+  if (cfg.outputFormat === 'gif') {
+    params.frameCount = cfg.frameCount || 9;
+    params.frameDuration = cfg.frameDuration || 200;
+  }
+  return params;
 }
 
 function autoGrow() {
@@ -886,6 +918,7 @@ async function cancelGeneration() {
 function mimeForFormat(format) {
   if (format === 'jpeg') return 'image/jpeg';
   if (format === 'webp') return 'image/webp';
+  if (format === 'gif') return 'image/gif';
   return 'image/png';
 }
 
@@ -942,9 +975,80 @@ function retry(message) {
   runGeneration(assistantMessage, userMessage);
 }
 
+/* ----------------------------- 粘贴 / 画板参考图 ----------------------------- */
+
+const ATTACHMENT_LIMIT = 4;
+
+function extractClipboardImages(clipboardData) {
+  if (!clipboardData) return [];
+  const files = [];
+  if (clipboardData.items) {
+    for (const item of clipboardData.items) {
+      if (item.kind === 'file' && /^image\//i.test(item.type || '')) {
+        const file = item.getAsFile();
+        if (file) files.push(file);
+      }
+    }
+  }
+  if (!files.length && clipboardData.files) {
+    for (const file of clipboardData.files) {
+      if (/^image\//i.test(file.type || '')) files.push(file);
+    }
+  }
+  return files;
+}
+
+/** 通过 navigator.clipboard 读取图片（粘贴按钮用） */
+async function readClipboardImagesWithApi() {
+  try {
+    if (!navigator.clipboard || !navigator.clipboard.read) return [];
+    const items = await navigator.clipboard.read();
+    const blobs = [];
+    for (const item of items) {
+      const type = item.types.find((t) => /^image\//i.test(t));
+      if (!type) continue;
+      const blob = await item.getType(type);
+      blobs.push(new File([blob], `clipboard_${Date.now()}.png`, { type }));
+    }
+    return blobs;
+  } catch {
+    return [];
+  }
+}
+
+function readBlobAsDataUrl(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(reader.error || new Error('读取图片失败'));
+    reader.readAsDataURL(blob);
+  });
+}
+
+/** 把粘贴/画板导出的 Blob 落盘后加入参考图列表 */
+async function addAttachmentFromBlob(blob, name) {
+  if (state.attachments.length >= ATTACHMENT_LIMIT) {
+    toast(`最多添加 ${ATTACHMENT_LIMIT} 张参考图`, 'err');
+    return;
+  }
+  try {
+    const dataUrl = await readBlobAsDataUrl(blob);
+    const res = await api.saveClipboardImage({ dataUrl, name: name || 'clipboard' });
+    if (!res || !res.ok) {
+      toast(`保存图片失败：${(res && res.error) || '未知错误'}`, 'err');
+      return;
+    }
+    addAttachment(res.path);
+    toast('已添加参考图');
+  } catch (err) {
+    toast(`读取图片失败：${err.message || err}`, 'err');
+  }
+}
+
+/* 参考图数量限制 */
 function addAttachment(filePath) {
   if (state.attachments.some((a) => a.path === filePath)) return;
-  if (state.attachments.length >= 4) {
+  if (state.attachments.length >= ATTACHMENT_LIMIT) {
     toast('最多添加 4 张参考图', 'err');
     return;
   }
@@ -1448,6 +1552,44 @@ function openAdvanced() {
         max: '100',
         value: String(cfg.compression ?? 100),
       });
+      const gifFields = el('div', { class: 'field', style: { display: 'flex', flexDirection: 'column', gap: '8px' } });
+      gifFields.append(
+        el('span', { class: 'field-label', text: 'GIF 动画（GPT Image 2.6）' }),
+        (() => {
+          const row = el('div', { class: 'field-row' });
+          const framesInput = el('input', {
+            class: 'input',
+            type: 'number',
+            min: '2',
+            max: '16',
+            value: String(cfg.frameCount ?? 9),
+            placeholder: '帧数',
+            style: { flex: '1' },
+          });
+          const msInput = el('input', {
+            class: 'input',
+            type: 'number',
+            min: '20',
+            max: '655350',
+            step: '10',
+            value: String(cfg.frameDuration ?? 200),
+            placeholder: '每帧毫秒',
+            style: { flex: '1' },
+          });
+          gifFields._framesInput = framesInput;
+          gifFields._msInput = msInput;
+          row.append(
+            el('div', { style: { flex: '1', display: 'flex', flexDirection: 'column', gap: '4px' } },
+              el('span', { class: 'field-label', text: '帧数（2-16）' }),
+              framesInput),
+            el('div', { style: { flex: '1', display: 'flex', flexDirection: 'column', gap: '4px' } },
+              el('span', { class: 'field-label', text: '每帧时长（毫秒）' }),
+              msInput),
+          );
+          return row;
+        })(),
+        el('span', { class: 'hint', text: '仅当「输出格式」选 GIF 时生效。每帧约 200ms、9 帧即 1.8 秒一轮；帧数越多越慢、越容易糊。' }),
+      );
       body.append(
         el(
           'label',
@@ -1455,6 +1597,7 @@ function openAdvanced() {
           el('span', { class: 'field-label', text: '压缩质量（JPEG / WebP）' }),
           compressionInput,
         ),
+        gifFields,
       );
 
       const safetyInput = el('input', {
@@ -1491,6 +1634,8 @@ function openAdvanced() {
                 complexity: complexitySelect.value,
                 inputFidelity: fidelitySelect.value,
                 compression: Math.max(0, Math.min(100, Number(compressionInput.value) || 100)),
+                frameCount: Math.max(2, Math.min(16, Number(gifFields._framesInput?.value) || 9)),
+                frameDuration: Math.max(20, Math.min(655350, Number(gifFields._msInput?.value) || 200)),
                 safetyIdentifier: safetyInput.value.trim(),
               });
               closeModal();
@@ -1565,6 +1710,341 @@ function openPopover(anchor, { title, items, selected, onSelect }) {
     );
   }
   showPopover(pop, anchor);
+}
+
+/* ----------------------------- 画板（Sketch） ----------------------------- */
+
+let sketchState = null;
+
+const SKETCH_COLORS = ['#ffffff', '#1f1f1f', '#ff5a5a', '#ff9f1c', '#ffd93d', '#19c37d', '#3ea6ff', '#b266ff', '#ff7ac6'];
+
+const SKETCH_SHAPES = [
+  { value: 'free', label: '画笔', icon: 'pen' },
+  { value: 'line', label: '直线', icon: 'aspect' },
+  { value: 'rect', label: '矩形', icon: 'canvas' },
+  { value: 'ellipse', label: '椭圆', icon: 'board' },
+  { value: 'arrow', label: '箭头', icon: 'arrowUp' },
+  { value: 'eraser', label: '橡皮', icon: 'eraser' },
+];
+
+async function openSketchPad(baseImagePath = null) {
+  const root = $('#modalRoot');
+  root.innerHTML = '';
+  const overlay = el('div', { class: 'sketch-overlay' });
+
+  const isEditMode = Boolean(baseImagePath);
+  const dialog = el('div', { class: 'sketch-dialog' });
+  const head = el(
+    'div',
+    { class: 'sketch-head' },
+    el('div', {
+      class: 'sketch-title',
+      text: isEditMode ? '画板 · 在图上标注要改的地方' : '画板 · 作为参考图发送给模型',
+    }),
+    el('div', {
+      class: 'sketch-sub',
+      text: isEditMode
+        ? '在原图上画圈 / 箭头 / 涂鸦标出要修改的区域，然后配合提示词描述想要的改变。'
+        : '描个草图，配合提示词一起生成；提示词里写「根据草图生成……」效果最好。',
+    }),
+    el('button', { class: 'icon-btn', html: icon('close', 18), title: '关闭', onclick: closeSketchPad }),
+  );
+
+  // ---------- 工具条 ----------
+  const toolbar = el('div', { class: 'sketch-bar' });
+
+  const colorRow = el('div', { class: 'sketch-group' });
+  const colorButtons = [];
+  for (const color of SKETCH_COLORS) {
+    const btn = el('button', {
+      class: 'sketch-swatch',
+      title: color,
+      style: { background: color },
+      onclick: () => {
+        sketchState.color = color;
+        colorButtons.forEach((b) => b.classList.toggle('active', b === btn));
+        if (sketchState.tool === 'eraser') setTool('free');
+      },
+    });
+    colorButtons.push(btn);
+    colorRow.append(btn);
+  }
+
+  const toolRow = el('div', { class: 'sketch-group' });
+  const toolButtons = [];
+  for (const shape of SKETCH_SHAPES) {
+    const btn = el('button', {
+      class: 'sketch-tool',
+      title: shape.label,
+      html: icon(shape.icon, 16),
+      onclick: () => setTool(shape.value),
+    });
+    toolButtons.push({ value: shape.value, btn });
+    toolRow.append(btn);
+  }
+  function setTool(value) {
+    sketchState.tool = value;
+    toolButtons.forEach(({ value: v, btn }) => btn.classList.toggle('active', v === value));
+  }
+
+  const sizeWrap = el('div', { class: 'sketch-group sketch-size' });
+  const initialSize = isEditMode ? 10 : 6;
+  const sizeInput = el('input', { type: 'range', min: '1', max: '40', value: String(initialSize), title: '笔触粗细' });
+  const sizeLabel = el('span', { class: 'sketch-size-label', text: `${initialSize}px` });
+  sizeInput.addEventListener('input', () => {
+    if (sketchState) sketchState.size = Number(sizeInput.value) || initialSize;
+    sizeLabel.textContent = `${sizeInput.value}px`;
+  });
+
+  // 编辑现有图片时：底图在画布创建之后再加载并按比例铺满
+  let baseImage = null;
+
+  sizeWrap.append(el('span', { class: 'sketch-size-title', text: '粗细' }), sizeInput, sizeLabel);
+
+  const actionRow = el('div', { class: 'sketch-group sketch-actions' });
+  actionRow.append(
+    el('button', { class: 'mini-btn', text: '撤销', onclick: undoSketch }),
+    el('button', { class: 'mini-btn', text: '清空', onclick: clearSketch }),
+  );
+
+  toolbar.append(toolRow, el('span', { class: 'sketch-sep' }), colorRow, el('span', { class: 'sketch-sep' }), sizeWrap, el('span', { class: 'sketch-sep' }), actionRow);
+
+  // ---------- 画布 ----------
+  const canvasWrap = el('div', { class: 'sketch-canvas-wrap' });
+  const canvas = el('canvas', { class: 'sketch-canvas', width: '960', height: '640' });
+  canvasWrap.append(canvas);
+
+  dialog.append(head, toolbar, canvasWrap, el('div', { class: 'sketch-foot' },
+    el('div', { class: 'sketch-hint', text: '提示：白底黑线最稳；想表达某个位置时画个框或箭头，再在输入框里写清楚要改什么。' }),
+    el('div', { class: 'sketch-foot-actions' },
+      el('button', { class: 'btn', text: '取消', onclick: closeSketchPad }),
+      el('button', { class: 'btn primary', text: '用此草图生成', onclick: finishSketch }),
+    ),
+  ));
+  overlay.append(dialog);
+  root.append(overlay);
+
+  overlay.addEventListener('mousedown', (event) => {
+    if (event.target === overlay) closeSketchPad();
+  });
+
+  // ---------- 画布逻辑 ----------
+  const ctx = canvas.getContext('2d');
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  sketchState = {
+    canvas,
+    ctx,
+    tool: 'free',
+    color: '#1f1f1f',
+    size: initialSize,
+    drawing: false,
+    start: null,
+    last: null,
+    snapshot: null,
+    undoStack: [],
+    baseImage: null,
+    baseImagePath,
+  };
+
+  // 渲染底图：有底图画原图，否则画白底
+  function renderBase() {
+    const c2 = canvas.getContext('2d');
+    if (baseImage && baseImage.complete && baseImage.naturalWidth > 0) {
+      c2.drawImage(baseImage, 0, 0, canvas.width, canvas.height);
+    } else {
+      c2.fillStyle = '#ffffff';
+      c2.fillRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  if (isEditMode && baseImagePath) {
+    baseImage = new Image();
+    baseImage.crossOrigin = 'anonymous';
+    baseImage.onload = () => {
+      const maxSide = 1280;
+      const ratio = Math.min(1, maxSide / Math.max(baseImage.naturalWidth, baseImage.naturalHeight));
+      canvas.width = Math.max(64, Math.round(baseImage.naturalWidth * ratio));
+      canvas.height = Math.max(64, Math.round(baseImage.naturalHeight * ratio));
+      sketchState.baseImage = baseImage;
+      renderBase();
+    };
+    baseImage.onerror = () => {
+      toast('原图加载失败，已改为空白画布', 'err');
+      renderBase();
+    };
+    baseImage.src = api.toImageUrl(baseImagePath);
+  } else {
+    sketchState.baseImage = null;
+  }
+
+  sketchState.renderBase = renderBase;
+  renderBase();
+
+  setTool('free');
+  colorButtons[1].classList.add('active');
+
+  const pushUndo = () => {
+    sketchState.undoStack.push(canvas.toDataURL('image/png'));
+    if (sketchState.undoStack.length > 30) sketchState.undoStack.shift();
+  };
+
+  const canvasPos = (event) => {
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const p = event.touches ? event.touches[0] : event;
+    return { x: (p.clientX - rect.left) * scaleX, y: (p.clientY - rect.top) * scaleY };
+  };
+
+  const applyStroke = () => {
+    ctx.strokeStyle = sketchState.tool === 'eraser' ? '#ffffff' : sketchState.color;
+    ctx.lineWidth = sketchState.tool === 'eraser' ? sketchState.size * 2.4 : sketchState.size;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+  };
+
+  const drawShape = (from, to) => {
+    ctx.putImageData(sketchState.snapshot, 0, 0);
+    applyStroke();
+    ctx.beginPath();
+    if (sketchState.tool === 'line') {
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.stroke();
+    } else if (sketchState.tool === 'rect') {
+      ctx.strokeRect(from.x, from.y, to.x - from.x, to.y - from.y);
+    } else if (sketchState.tool === 'ellipse') {
+      const rx = (to.x - from.x) / 2;
+      const ry = (to.y - from.y) / 2;
+      ctx.ellipse(from.x + rx, from.y + ry, Math.abs(rx), Math.abs(ry), 0, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (sketchState.tool === 'arrow') {
+      const angle = Math.atan2(to.y - from.y, to.x - from.x);
+      const len = Math.hypot(to.x - from.x, to.y - from.y);
+      const head = Math.min(24, Math.max(10, len / 4));
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(to.x, to.y);
+      ctx.moveTo(to.x, to.y);
+      ctx.lineTo(to.x - head * Math.cos(angle - Math.PI / 6), to.y - head * Math.sin(angle - Math.PI / 6));
+      ctx.moveTo(to.x, to.y);
+      ctx.lineTo(to.x - head * Math.cos(angle + Math.PI / 6), to.y - head * Math.sin(angle + Math.PI / 6));
+      ctx.stroke();
+    }
+  };
+
+  const onDown = (event) => {
+    event.preventDefault();
+    const pos = canvasPos(event);
+    sketchState.drawing = true;
+    sketchState.start = pos;
+    sketchState.last = pos;
+    pushUndo();
+    if (sketchState.tool === 'free' || sketchState.tool === 'eraser') {
+      applyStroke();
+      ctx.fillStyle = sketchState.tool === 'eraser' ? '#ffffff' : sketchState.color;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, (sketchState.tool === 'eraser' ? sketchState.size * 1.2 : sketchState.size) / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      sketchState.snapshot = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    }
+  };
+
+  const onMove = (event) => {
+    if (!sketchState.drawing) return;
+    event.preventDefault();
+    const pos = canvasPos(event);
+    const from = sketchState.last;
+    if (sketchState.tool === 'free' || sketchState.tool === 'eraser') {
+      applyStroke();
+      ctx.beginPath();
+      ctx.moveTo(from.x, from.y);
+      ctx.lineTo(pos.x, pos.y);
+      ctx.stroke();
+      sketchState.last = pos;
+    } else {
+      drawShape(sketchState.start, pos);
+    }
+  };
+
+  const onUp = () => {
+    sketchState.drawing = false;
+    sketchState.snapshot = null;
+  };
+
+  canvas.addEventListener('mousedown', onDown);
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+  canvas.addEventListener('touchstart', onDown, { passive: false });
+  canvas.addEventListener('touchmove', onMove, { passive: false });
+  canvas.addEventListener('touchend', onUp);
+}
+
+function undoSketch() {
+  const state = sketchState;
+  if (!state) return;
+  const prev = state.undoStack.pop();
+  if (!prev) {
+    toast('没有可以撤销的笔画');
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    state.ctx.clearRect(0, 0, state.canvas.width, state.canvas.height);
+    state.ctx.drawImage(img, 0, 0);
+  };
+  img.src = prev;
+}
+
+function clearSketch() {
+  const state = sketchState;
+  if (!state) return;
+  state.undoStack.push(state.canvas.toDataURL('image/png'));
+  // 有底图时恢复到原图，否则恢复为白底
+  if (typeof state.renderBase === 'function') state.renderBase();
+  else {
+    state.ctx.fillStyle = '#ffffff';
+    state.ctx.fillRect(0, 0, state.canvas.width, state.canvas.height);
+  }
+}
+
+function closeSketchPad() {
+  $('#modalRoot').innerHTML = '';
+  sketchState = null;
+}
+
+function dataUrlToBlob(dataUrl) {
+  const match = typeof dataUrl === 'string' && /^data:([^;,]+)(;base64)?,(.*)$/.exec(dataUrl);
+  if (!match) throw new Error('画板导出失败：无法解析图片数据');
+  const mime = match[1] || 'image/png';
+  const base64 = match[2] ? match[3] : '';
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: mime });
+}
+
+async function finishSketch() {
+  if (!sketchState) return;
+  const dataUrl = sketchState.canvas.toDataURL('image/png');
+  const body = $('#prompt');
+  closeSketchPad();
+  try {
+    const blob = dataUrlToBlob(dataUrl);
+    await addAttachmentFromBlob(blob, 'sketch');
+  } catch (err) {
+    toast(`画板导出失败：${err.message || err}`, 'err');
+    return;
+  }
+  if (body && !body.value.trim()) {
+    // 留空提示词，只给一个引导性占位，不强行替用户写提示词
+    body.placeholder = '草图已作为参考图添加，写下你想要的效果，例如：根据草图生成一张黄昏海边灯塔的照片';
+    autoGrow();
+    updateSendState();
+  }
+  promptEl().focus();
 }
 
 function modal({ title, body, width }) {
